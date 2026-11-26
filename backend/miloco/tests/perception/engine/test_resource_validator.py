@@ -59,4 +59,5 @@ class TestValidateResources:
             "bge-small-zh-v1.5-int8.onnx",
             "bge-small-zh-v1.5-tokenizer.json",
             "silero_vad.onnx",
+            "nsfw_vit_tiny_384_int8.onnx",
         ]

@@ -16,6 +16,7 @@ Miloco 让用户通过浏览器直接看到家中摄像头的实时画面，无�
 - **多标签低 CPU 复用**：多个浏览器标签页同时观看同一摄像头，编码仅发生一次，额外订阅者只增加网络转发开销，不增加 CPU
 - **与感知流水线共解码**：直播和感知流水线共用同一次解码，不额外占用摄像头资源
 - **多摄像头支持**：家庭面板可切换查看不同摄像头和 channel
+- **NSFW 分数角标**：左下角以约 3fps 显示本地 NSFW 分数（全幅 + 人像最高分），阈值配色、降速时标年龄；只在直播页打开时采样，只展示，不告警、不改变视频
 
 ### 典型场景
 
@@ -64,6 +65,10 @@ GET /api/miot/watch → watch.html（server.token 注入）
 **H264LiveEncoder**（`miot/transcoder.py`）
 
 将 SDK 解码出的 BGR 帧重编为浏览器普遍兼容的 H.264 NAL 流（限定 level 上限以保证兼容，具体见 `transcoder.py`）。WebSocket 新连接先发 init 消息（含编码格式信息），后续为视频帧数据。
+
+**NSFW 分数角标**（`watch.html` + `/api/perception/nsfw/latest`）
+
+直播页打开时走**实时采样**：`watch.html` 每 333ms 轮询 `/api/perception/nsfw/latest?live=1`，后端为当前机位起一个采样线程（`perception/nsfw/live.py`），按 `live_fps`（默认 3）取该机位最近一帧解码图，跑全幅 + 人体检测 + 人像裁剪两条路径，结果写进程内 registry（只存数字与 bbox）。最后一个前端请求后 `live_ttl_sec`（默认 30s）无请求，线程自动退出、CPU 归零；无人看直播时仍保留感知窗口（Gate 通过）的兜底打分。`device_id` 传选择器里的合成 did，`camera_id`+`channel` 兜 embedded 模式的物理 did；相机切换用请求序号丢弃旧响应。配置在 `settings.yaml::perception.engine.nsfw`，模型/检测器可选缺失（只让角标或人像路径停用）。阈值是未校准初值，只影响配色，不产生事件。
 
 ### 关键设计决策
 

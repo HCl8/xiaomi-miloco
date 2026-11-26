@@ -6,6 +6,7 @@ perception log retrieval, and device listing.
 """
 
 import logging
+import time
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, Query
@@ -265,5 +266,104 @@ async def list_devices():
         code=0,
         message="ok",
         data=[asdict(d) for d in devices],
+    )
+
+
+@router.get(
+    "/nsfw/latest",
+    summary="Latest local NSFW scores per camera (full frame + person crops)",
+    dependencies=[Depends(verify_token)],
+)
+def get_nsfw_latest(
+    device_id: str | None = Query(
+        None, description="合成 did（单摄裸 did / 多摄 {did}:ch{n}）；缺省返回全部机位"
+    ),
+    camera_id: str | None = Query(
+        None, description="物理 did（embedded 直播页用）；与 channel 一起归一成合成 did"
+    ),
+    channel: int = Query(0, ge=0, le=15, description="通道号，仅 camera_id 模式需要"),
+    live: bool = Query(
+        False,
+        description="直播页实时模式：启动/续期 3fps 采样线程（无前端轮询 30s 后自动停）",
+    ),
+):
+    """读取每机位最近一次窗口的 NSFW 分数。
+
+    不依赖感知引擎 ready：引擎暂停/无数据时返回 ``items: []``，前端据此隐藏角标。
+    只回分数与 bbox，不回任何画面。
+    """
+    from miloco.perception.nsfw.config import nsfw_config_from_settings
+    from miloco.perception.nsfw.dids import nsfw_key_candidates
+    from miloco.perception.nsfw.live import ensure_live_sampler
+    from miloco.perception.nsfw.registry import get_latest, list_latest
+    from miloco.perception.nsfw.scorer import model_present
+
+    cfg = nsfw_config_from_settings()
+    now_ms = time.time() * 1000.0
+
+    results = []
+    keys = nsfw_key_candidates(device_id, camera_id, channel)
+
+    # 直播页轮询驱动 3fps 采样：每次请求 touch；没有请求后 TTL 到期线程自行退出。
+    live_did = None
+    if keys:
+        active = set(manager.perception_service.active_device_dids())
+        live_did = next((k for k in keys if k in active), keys[0])
+    live_active = False
+    if live and cfg.enabled and cfg.live_enabled and live_did:
+        live_active = ensure_live_sampler(
+            live_did, cfg, manager.perception_service.peek_latest_frame
+        )
+
+    if keys:
+        for key in keys:
+            hit = get_latest(key)
+            if hit is not None:
+                results = [hit]
+                break
+    else:
+        results = list_latest()
+
+    items = []
+    for r in results:
+        age_ms = max(0, int(now_ms - r.scored_at_ms))
+        person_max = r.person_max_score
+        peak = max(r.full_score, person_max or 0.0)
+        items.append(
+            {
+                "device_id": r.device_id,
+                "window_ts": r.window_ts_ms,
+                "scored_at_ms": r.scored_at_ms,
+                "age_ms": age_ms,
+                "stale": age_ms > cfg.stale_after_ms,
+                "full_score": r.full_score,
+                "person_max_score": person_max,
+                "persons": [
+                    {
+                        "track_id": p.track_id,
+                        "crop_xyxy": list(p.crop_xyxy),
+                        "score": p.score,
+                    }
+                    for p in r.persons
+                ],
+                "is_nsfw": peak >= cfg.threshold,
+                "elapsed_ms": r.elapsed_ms,
+                "source": r.source,
+            }
+        )
+
+    return NormalResponse(
+        code=0,
+        message="ok",
+        data={
+            "enabled": cfg.enabled,
+            "model_ready": model_present(),
+            "threshold": cfg.threshold,
+            "stale_after_ms": cfg.stale_after_ms,
+            "live": cfg.live_enabled,
+            "live_fps": cfg.live_fps,
+            "live_active": live_active,
+            "items": items,
+        },
     )
 

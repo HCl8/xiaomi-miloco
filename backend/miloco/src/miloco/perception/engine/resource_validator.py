@@ -40,6 +40,8 @@ MODELS: tuple[ModelSpec, ...] = (
     ModelSpec("bge-small-zh-v1.5-tokenizer.json", "bge tokenizer", optional=True),
     # speeches 字段的 VAD 门控；缺失时门控停用（退回能量 gate 行为），不阻塞引擎。
     ModelSpec("silero_vad.onnx", "语音活动检测 (silero VAD)", optional=True),
+    # 本地 NSFW 打分（全幅 + 人像裁剪）；缺失只让直播页分数角标停用，不阻塞引擎。
+    ModelSpec("nsfw_vit_tiny_384_int8.onnx", "NSFW 图像评分 (ViT-tiny int8)", optional=True),
 )
 
 

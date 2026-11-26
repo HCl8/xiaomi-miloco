@@ -171,6 +171,7 @@ Miloco stands on the shoulders of the following open-source projects:
 - [jMuxer](https://github.com/samirkumardas/jmuxer) (MIT) — real-time video stream muxing for the home dashboard
 - [BGE / bge-small-zh-v1.5](https://huggingface.co/BAAI/bge-small-zh-v1.5) (BAAI, MIT) — text embedding model
 - [Silero VAD](https://github.com/snakers4/silero-vad) (Silero Team, MIT) — voice activity detection, gating the perceived speech field
+- [NSFW Image Detection 384](https://huggingface.co/kasimtmc/nsfw-image-detection-384-onnx) (Apache-2.0; base model by Marqo) — local NSFW scoring for the live-view score badge
 
 ## License
 

@@ -788,6 +788,31 @@ async def run_batch_pipeline(
             diagnostics.identity_frame_count = len(gate_packet.frames)
             diagnostics.identity_status = GraphStatus.OK
 
+        # NSFW 打分（全幅 + 人像裁剪）：旁路能力，失败只告警、不影响感知主链。
+        # 非 "_" 前缀的 timing 值会被 PerceptionLatency.to_dict() 逐个 round()，
+        # 所以这里只写数字；错误串放 "_" 前缀（processor 的 timing_detail 过滤掉）。
+        t_nsfw = time.monotonic()
+        try:
+            from miloco.perception.nsfw.service import maybe_score_window
+
+            nsfw_result = await maybe_score_window(identity_packet, did)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            nsfw_result = None
+            room_timing[f"_nsfw_error_{did}"] = f"{type(exc).__name__}: {exc}"[:160]
+            logger.warning(
+                "[device](room=%s device=%s) nsfw scoring failed | %s",
+                room_name, did, exc,
+            )
+        if nsfw_result is not None:
+            room_timing[f"nsfw_{did}_ms"] = float(_ms_since(t_nsfw))
+            room_timing[f"nsfw_full_score_{did}"] = float(nsfw_result.full_score)
+            person_max = nsfw_result.person_max_score
+            if person_max is not None:
+                room_timing[f"nsfw_person_max_{did}"] = float(person_max)
+            room_timing[f"nsfw_person_count_{did}"] = float(len(nsfw_result.persons))
+
         # omni 阶段:把 per-device 元数据塞进 ContextVar,供 traces_device 等观测路径读取。
         device_ctx_token = set_device_context(DeviceContext(
             device_trace_id=device_trace_id,

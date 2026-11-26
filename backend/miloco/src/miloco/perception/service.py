@@ -408,6 +408,17 @@ class PerceptionService:
 
     # ---- Device management ----
 
+    def peek_latest_frame(self, did: str):
+        """非破坏性取该机位最近一帧解码图（BGR ndarray），无则 None。
+
+        供 NSFW 直播页 3fps 采样复用同一份解码；线程安全由 stream buffer 的锁保证。
+        """
+        return self._collector.peek_latest_frame(did)
+
+    def active_device_dids(self) -> list[str]:
+        """当前真正在投喂的合成 did 列表（单摄裸 did / 多摄 {did}:ch{n}）。"""
+        return list(self._collector.get_all_active_sources())
+
     async def get_devices(self, online_only: bool = True) -> list[PerceptionDevice]:
         """List all perception-capable devices across all adapter types.
 

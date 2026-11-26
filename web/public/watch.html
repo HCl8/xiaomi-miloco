@@ -33,6 +33,11 @@
   #loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#0a0a0a;color:#9ca3af;font-size:13px;pointer-events:none;transition:opacity .2s}
   #loading.hidden{opacity:0}
   main{position:relative}
+  /* NSFW 分数角标:仅展示,不参与控制。左下角避开父层的相机名/开关。 */
+  #nsfw{position:absolute;left:10px;bottom:10px;z-index:4;max-width:calc(100% - 20px);padding:4px 8px;border-radius:999px;background:rgba(0,0,0,.55);color:#9ca3af;font:12px/1.3 ui-monospace,Menlo,monospace;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;backdrop-filter:blur(2px)}
+  #nsfw.ok{color:#86efac}
+  #nsfw.warn{color:#fbbf24}
+  #nsfw.bad{color:#f87171}
 </style>
 
 <header>
@@ -56,6 +61,7 @@
   <canvas id="v" width="1280" height="720"></canvas>
   <video id="vmse" class="hidden" muted autoplay playsinline></video>
   <div id="loading"></div>
+  <div id="nsfw"></div>
 </main>
 
 <!-- jmuxer:H.264 Annex-B NAL → fmp4 muxer,喂给 MSE 让 <video> 播。
@@ -117,6 +123,9 @@ const I18N = {
     wsQuiet: (s) => `WS ${s}s 无消息，重连…`,
     decodeStalled: "解码停滞 8s+，重连…",
     connectingTo: (cam) => "正在连接 " + cam + "…",
+    // 本地 NSFW 分数角标:全幅 + 人像最高分,只展示不改行为。
+    nsfwLabel: (full, person) => `NSFW 全幅 ${full} · 人像 ${person}`,
+    nsfwAge: (s) => `· ${s}s 前`,
   },
   en: {
     camPlaceholder: "Loading camera list…",
@@ -154,6 +163,9 @@ const I18N = {
     wsQuiet: (s) => `No WS messages for ${s}s, reconnecting…`,
     decodeStalled: "Decode stalled for 8s+, reconnecting…",
     connectingTo: (cam) => "Connecting to " + cam + "…",
+    // Local NSFW score badge: full-frame + best person crop. Display only.
+    nsfwLabel: (full, person) => `NSFW full ${full} · person ${person}`,
+    nsfwAge: (s) => `· ${s}s ago`,
   },
 };
 const t = (k, ...a) => { const v = I18N[LANG][k] ?? I18N.zh[k]; return typeof v === "function" ? v(...a) : v; };
@@ -164,6 +176,92 @@ $("go").textContent = t("reconnect");
 $("refresh").title = t("refreshTitle");
 $("loading").textContent = t("loading");
 $("state").textContent = t("ready");
+
+// ── NSFW 分数角标（只展示，不触发任何动作）────────────────────────────
+// 后端跟随感知窗口打分（Gate 通过的窗口才刷新），这里轮询最近一次结果。
+// 相机切换用序号守卫丢弃旧响应；页面不可见/无相机时停轮询并隐藏。
+const NSFW_POLL_MS = 333;  // 直播页 3fps 采样；请求驱动，关页 30s 后后端自动停
+let nsfwTimer = null;
+let nsfwSeq = 0;
+let nsfwInflight = null;
+
+function fmtNsfwScore(v) {
+  return (typeof v === "number" && isFinite(v)) ? v.toFixed(2) : "—";
+}
+
+function setNsfwBadge(data) {
+  const el = $("nsfw");
+  if (!el) return;
+  if (!data || !data.enabled) { el.style.display = "none"; el.textContent = ""; return; }
+  const item = Array.isArray(data.items) ? data.items[0] : null;
+  if (!item) {
+    // 能力已开但还没有分数（引擎未跑/模型缺失/Gate 未通过过）：显示占位而不是消失。
+    el.textContent = t("nsfwLabel", "—", "—");
+    el.classList.remove("ok", "warn", "bad");
+    el.style.display = "block";
+    return;
+  }
+  const threshold = (typeof data.threshold === "number" && data.threshold > 0) ? data.threshold : 0.8;
+  const full = item.full_score;
+  const person = item.person_max_score;
+  const peak = Math.max(full || 0, person || 0);
+  let text = t("nsfwLabel", fmtNsfwScore(full), person == null ? "—" : fmtNsfwScore(person));
+  // 3fps 正常时 age < 1s；采样降速/窗口回退时把年龄显示出来，避免误读为实时。
+  if (typeof item.age_ms === "number" && item.age_ms > 1500) {
+    text += " " + t("nsfwAge", Math.round(item.age_ms / 1000));
+  }
+  el.textContent = text;
+  el.classList.remove("ok", "warn", "bad");
+  el.classList.add(peak >= threshold ? "bad" : (peak >= threshold * 0.75 ? "warn" : "ok"));
+  el.style.display = "block";
+}
+
+async function pollNsfw() {
+  const camId = $("cam") ? $("cam").value : "";
+  const token = resolveToken();
+  if (!camId || !token || document.visibilityState !== "visible") {
+    if (nsfwInflight) { try { nsfwInflight.abort(); } catch {} nsfwInflight = null; }
+    if (!camId) setNsfwBadge(null);
+    return;
+  }
+  const seq = ++nsfwSeq;
+  if (nsfwInflight) { try { nsfwInflight.abort(); } catch {} }
+  const ctrl = new AbortController();
+  nsfwInflight = ctrl;
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch {} }, 2500);
+  try {
+    const channel = $("ch") ? $("ch").value : "0";
+    // device_id 兼容选择器模式的合成 did；camera_id+channel 兼容 embedded 模式的物理 did。
+    const url = "/api/perception/nsfw/latest"
+      + `?device_id=${encodeURIComponent(camId)}`
+      + `&camera_id=${encodeURIComponent(camId)}`
+      + `&channel=${encodeURIComponent(channel)}`
+      + `&live=1`;
+    const resp = await fetch(url, {
+      headers: { "Authorization": `Bearer ${token}` },
+      signal: ctrl.signal,
+    });
+    if (seq !== nsfwSeq) return;  // 相机已切换，丢弃旧响应
+    if (!resp.ok) { setNsfwBadge(null); return; }
+    const json = await resp.json();
+    if (seq !== nsfwSeq) return;
+    setNsfwBadge(json && json.code === 0 ? json.data : null);
+  } catch {
+    if (seq === nsfwSeq) setNsfwBadge(null);
+  } finally {
+    clearTimeout(timer);
+    if (nsfwInflight === ctrl) nsfwInflight = null;
+  }
+}
+
+function startNsfwPolling() {
+  if (nsfwTimer) clearInterval(nsfwTimer);
+  pollNsfw();
+  nsfwTimer = setInterval(pollNsfw, NSFW_POLL_MS);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") pollNsfw();
+});
 
 // The backend's GET /api/miot/watch handler substitutes this placeholder
 // with the live server.token before sending the HTML. If the substitution
@@ -836,6 +934,8 @@ setInterval(() => {
     setState(t("missingToken"), true);
     return;
   }
+  // 角标独立于视频连接启动：无相机/首帧未到时自动隐藏，选中相机后下一轮出现。
+  startNsfwPolling();
   // wantedCam 来自 URL query,strip 控制字符防 setState/textContent 拼字符串
   // 显示乱码(住户复制错链接含 \r\n / \x00 等不可见字符);截 64 字符防恶意/误粘
   // 超长串撑爆 footer 横滚(米家 did 实际 ≤32 hex 字符)。

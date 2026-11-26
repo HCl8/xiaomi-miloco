@@ -16,6 +16,7 @@ ONNX Runtime 是微软开源的跨平台推理引擎，支持运行 ONNX 格式�
 | `human_body_reid_v2.onnx`     | 人体 ReID：提取外观嵌入用于跨帧身份关联，也用于陌生人池跨 track 去重与 tier_a 注册嵌入提取 | 必需   |
 | `silero_vad.onnx`             | 语音活动检测（VAD）：Gate 层判定音频窗口是否含人声，过滤无语音窗口                         | 可选   |
 | `bge-small-zh-v1.5-int8.onnx` | 文本句向量嵌入：有价值事件 / 建议的语义去重（需配套 `bge-small-zh-v1.5-tokenizer.json`）   | 可选   |
+| `nsfw_vit_tiny_384_int8.onnx` | 本地 NSFW 打分（ViT-tiny 384 int8）：全幅 + 人像裁剪两条路径，结果供直播页角标轮询     | 可选   |
 
 必需模型缺失则引擎进入 `PREREQ_MISSING` 降级；可选模型缺失只让对应子能力（语音门控 / 语义去重）退化，引擎主链路仍可运行（校验清单见 `perception/engine/resource_validator.py`）。
 
@@ -41,4 +42,4 @@ CoreML EP 另有一处上游已知限制：每建一个 InferenceSession 都会�
 
 ### 出问题找谁
 
-ONNX Runtime 本身是公开开源库（Microsoft），遇到引擎层问题查 ONNX Runtime 官方 issue。模型文件本身（`det_4C.onnx` / `human_body_reid_v2.onnx`）由小米内部提供，模型质量/精度问题反馈给小米 AI 视觉团队。
+ONNX Runtime 本身是公开开源库（Microsoft），遇到引擎层问题查 ONNX Runtime 官方 issue。模型文件本身（`det_4C.onnx` / `human_body_reid_v2.onnx`）由小米内部提供，模型质量/精度问题反馈给小米 AI 视觉团队。`nsfw_vit_tiny_384_int8.onnx` 是第三方 Apache-2.0 模型（Marqo 基座 + 社区 ONNX 导出，见 `THIRD-PARTY-NOTICES.md`），精度/阈值问题按上游模型卡与真实机位数据自行校准。

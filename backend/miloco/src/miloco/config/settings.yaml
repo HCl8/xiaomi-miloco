@@ -137,6 +137,27 @@ perception:
       # 原生框高低于此值的帧不参与选帧(远处小框放大只得到一张糊图);末帧兜底同样过这道闸 ——
       # 否则全窗都是小框时它恰好失效,只把选帧从"窗内最大"降级成"末帧",清晰度一点没变。
       min_bbox_height_px: 40
+    nsfw:
+      # 本地 NSFW 打分(只展示分数,不告警):全幅 + 每张人像裁剪各打一次,
+      # 跟随感知窗口(Gate 通过的窗口才跑),结果供直播页角标轮询。
+      # 代码默认关(fail-safe),本文件默认开;手改本文件/config.json 受 get_settings()
+      # 进程级缓存影响,改完需重启(或走 admin/CLI 的 reset 路径)。
+      enabled: true
+      # 只决定「是否 NSFW」标记与角标配色。模型对泳装/古典裸体敏感(比基尼≈0.90),
+      # 0.80 是未校准初值,请按真实机位数据调。
+      threshold: 0.80
+      # 人像正方形裁剪:边长 = max(w,h) * (1 + 2*expand_ratio)。
+      expand_ratio: 0.25
+      max_persons: 5
+      min_crop_px: 64
+      num_threads: 2
+      # 超过该年龄的分数在 UI 上标记为旧值(Gate 不通过时不会刷新)。
+      stale_after_ms: 15000
+      # 直播页 3fps 实时采样:只在有前端轮询时运行,最后一个请求后 TTL 到期自动停。
+      live_enabled: true
+      live_fps: 3
+      live_ttl_sec: 30
+      live_max_persons: 3
     gate:
       # visual 滞回时长(秒)。visual 最近通过过、距今 <= 此值时,本窗 visual 不通过
       # 也强制生成 packet 并打 hold 标志,保住 video 路由不被纯音频短路。
