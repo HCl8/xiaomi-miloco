@@ -37,6 +37,11 @@ from miloco.utils.time_utils import ms_to_iso_local, now_ms
 logger = logging.getLogger(__name__)
 LifecycleResult = TypeVar("LifecycleResult")
 _LIFECYCLE_LOCK_WAIT_S = 5.0
+# 软停要等在飞推理结束才能 safely 关引擎，但不能无限等：卡死的推理会让
+# deactivate/delete 的 HTTP 请求永久挂住且不留 access log（2026-12-07 mac）。
+# 40s 覆盖默认 omni timeout 30s + window 4s + 余量；配置更大时只是软停延期到
+# 重启生效，不会阻塞请求。
+_SOFT_STOP_DRAIN_TIMEOUT_S = 40.0
 
 
 class PerceptionService:
@@ -121,7 +126,7 @@ class PerceptionService:
         保留采集和 tick，后续配好模型可自动拉起引擎。stop_engine 会停止整个 runner。
         """
         async def soft_stop() -> None:
-            async with self._pipeline.drain_inference(bounded=False):
+            async with self._pipeline.drain_inference(wait_seconds=_SOFT_STOP_DRAIN_TIMEOUT_S):
                 await self._pipeline.stop_to_unconfigured()
 
         await self._run_lifecycle(soft_stop, bounded_lock=False)

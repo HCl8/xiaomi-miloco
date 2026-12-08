@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 RealtimeRules = tuple[list[dict], list[str]]
 _OR_EXIT_WAIT_S = 3.0
+_CANCEL_GRACE_S = 5.0
 
 
 @dataclass
@@ -34,6 +35,7 @@ class _CameraJob:
     rule_ids: frozenset[str]
     settled: asyncio.Future[None]
     started: bool = False
+    task: asyncio.Task[None] | None = None
 
     def settle(self) -> None:
         if not self.settled.done():
@@ -60,6 +62,7 @@ class PerCameraScheduler:
         self._ready: dict[str, CameraConnection] = {}
         self._running: dict[str, _CameraJob] = {}
         self._windows_through: dict[str, int] = {}
+        self._connection_generations: dict[str, int] = {}
         self._epoch = 0
 
     def retire_results(self) -> None:
@@ -75,6 +78,12 @@ class PerCameraScheduler:
             if not self._adapter.is_current_connection(job.connection):
                 job.settle()
         ready = {source.did: source for source in self._adapter.ready_connections()}
+        for did, connection in ready.items():
+            # 重连会换 generation，新流的时间戳可能回退；旧水位会把新窗全部挡掉。
+            # 只在连接换代时清，普通重试保留去重语义。
+            if self._connection_generations.get(did) != connection.generation:
+                self._connection_generations[did] = connection.generation
+                self._windows_through.pop(did, None)
         self._ready = {did: ready.pop(did) for did in self._ready if did in ready}
         self._ready.update(ready)
         for did, connection in tuple(self._ready.items()):
@@ -99,6 +108,7 @@ class PerCameraScheduler:
             rule["id"] for rule in rules[0]
             if rule_selects_device(rule["condition"]["perceive_device_ids"], connection.did)
         ), loop.create_future())
+        grace_report: asyncio.TimerHandle | None = None
 
         def can_publish() -> bool:
             return (
@@ -106,15 +116,35 @@ class PerCameraScheduler:
                 and self._adapter.is_current_connection(connection)
             )
 
+        def report_cancel_ignored() -> None:
+            task = job.task
+            if task is not None and not task.done():
+                logger.error(
+                    "Camera window ignored cancellation | did=%s", safe_log(connection.did),
+                )
+
         def timed_out() -> None:
+            nonlocal grace_report
             job.settle()
+            task = job.task
+            if task is None or task.done():
+                return
             if epoch == self._epoch:
-                logger.warning("Camera window timed out | did=%s", safe_log(connection.did))
+                logger.warning("Camera window timed out, cancelling | did=%s", safe_log(connection.did))
+            # 只 settle 不 cancel 时，一个永不返回的任务会永久占住槽位（2026-12-07 mac 卡死）。
+            # 取消后仍由 finish 回收槽位；任务若卡在不可取消的 native 调用里，
+            # 继续占槽是正确背压，grace timer 只负责把这种残留变成 ERROR 日志。
+            task.cancel()
+            grace_report = loop.call_later(_CANCEL_GRACE_S, report_cancel_ignored)
 
         def finish(task: asyncio.Task[None]) -> None:
+            nonlocal grace_report
             deadline_report.cancel()
+            if grace_report is not None:
+                grace_report.cancel()
             job.settle()
-            del self._running[connection.did]
+            if self._running.get(connection.did) is job:
+                del self._running[connection.did]
             self._wake()
             if not task.cancelled() and (error := task.exception()) is not None:
                 logger.error(
@@ -143,6 +173,12 @@ class PerCameraScheduler:
 
         self._running[connection.did] = job
         deadline_report = loop.call_later(self._timeout_s, timed_out)
-        # The slot belongs to the operation until the worker returns, even after the deadline.
-        task = self._admission.start(infer)
-        task.add_done_callback(finish)
+        # 槽位在 task 真正结束前不释放，避免无界堆积；超时走 cancel 让它结束。
+        try:
+            job.task = self._admission.start(infer)
+        except BaseException:
+            self._running.pop(connection.did, None)
+            deadline_report.cancel()
+            job.settle()
+            raise
+        job.task.add_done_callback(finish)

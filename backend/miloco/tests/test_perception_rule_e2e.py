@@ -1123,7 +1123,13 @@ async def test_camera_inference_scheduling(
                 assert (SECOND_CAMERA, 1) not in finished
 
             release.set()
-            await wait_for(lambda: (SECOND_CAMERA, 1) in finished)
+            if case == "or_timeout":
+                # 超过发布 deadline 的窗口已被 scheduler 取消:它不会再走到 finished,
+                # 也不会发布;槽位收回到 admission 空闲。
+                await wait_for(lambda: processor.inference_idle)
+                assert (SECOND_CAMERA, 1) not in finished
+            else:
+                await wait_for(lambda: (SECOND_CAMERA, 1) in finished)
             if case == "or_new_job":
                 await wait_for(lambda: (SECOND_CAMERA, 2, True) in started)
                 async with asyncio.timeout(0.5):
